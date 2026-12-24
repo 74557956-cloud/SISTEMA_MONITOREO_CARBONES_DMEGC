@@ -29,6 +29,9 @@
                 <li class="nav-item" id="nav-inicio" onclick="cambiarVista('inicio')">
                     <i class="fa-solid fa-chart-pie"></i> Dashboard
                 </li>
+                <li class="nav-item" id="nav-desgaste" onclick="cambiarVista('desgaste')">
+                    <i class="fa-solid fa-chart-column"></i> Desgaste Promedio
+                </li>
                 <li class="nav-item" id="nav-predictivo" onclick="cambiarVista('predictivo')">
                     <i class="fa-solid fa-clock"></i> Predictivo
                 </li>
@@ -339,6 +342,110 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECCIÓN DESGASTE PROMEDIO -->
+        <section class="content-body" id="vista-desgaste" style="display: none;">
+            <div class="dp-header">
+                <div>
+                    <h3><i class="fa-solid fa-chart-column"></i> Desgaste Promedio</h3>
+                    <span class="dp-sub" id="dp-subtitulo">Seleccione un motor para ver su desgaste semanal</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <span class="dp-chip" id="dp-rango">--</span>
+                    <span class="dp-chip dp-chip-dark" id="dp-semanas">-- semanas</span>
+                </div>
+            </div>
+
+            <div class="kpi-row">
+                <div class="kpi-card">
+                    <div class="kpi-icon kpi-red"><i class="fa-solid fa-arrow-trend-down"></i></div>
+                    <div class="kpi-data">
+                        <small>Desgaste última semana</small>
+                        <h3 id="dp-kpi-ultima">--</h3>
+                        <span class="kpi-subtext" id="dp-sub-ultima">promedio de los carbones</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon kpi-blue"><i class="fa-solid fa-chart-line"></i></div>
+                    <div class="kpi-data">
+                        <small>Promedio del periodo</small>
+                        <h3 id="dp-kpi-promedio">--</h3>
+                        <span class="kpi-subtext">mm por semana (7 días)</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon kpi-slate"><i class="fa-solid fa-bolt"></i></div>
+                    <div class="kpi-data">
+                        <small>Carbón más rápido</small>
+                        <h3 id="dp-kpi-carbon">--</h3>
+                        <span class="kpi-subtext" id="dp-kpi-carbon-val">--</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon kpi-slate"><i class="fa-solid fa-arrow-trend-up"></i></div>
+                    <div class="kpi-data">
+                        <small>Tendencia</small>
+                        <h3 id="dp-kpi-tendencia">--</h3>
+                        <span class="kpi-subtext" id="dp-sub-tendencia">últimas 3 semanas vs anteriores</span>
+                    </div>
+                </div>
+            </div>
+
+            <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start;">
+                <div class="card" id="box-desgaste-semanal" style="flex: 999 1 620px; min-width: 0;">
+                    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                        <span><i class="fa-solid fa-chart-column"></i> <span id="dp-titulo-grafico">Desgaste Semanal del Motor</span></span>
+                        <button class="btn-box-tool" title="Descargar Imagen" onclick="descargarContenedorComoImagen('box-desgaste-semanal', 'Desgaste_Semanal')"><i class="fa-solid fa-camera"></i></button>
+                    </div>
+                    <div class="chart-scroll-wrapper" id="scroll-chart-semanal">
+                        <div class="chart-scroll-inner" id="inner-chart-semanal" style="height: 330px;">
+                            <canvas id="chartDesgasteSemanal"></canvas>
+                        </div>
+                    </div>
+                    <div class="dp-legend">
+                        <span><span class="sw" style="background:#d9d9d9;"></span>Semana normal</span>
+                        <span><span class="sw" style="background:#9e9e9e;"></span>Sobre el promedio</span>
+                        <span><span class="sw" style="background:#dc2626;"></span>Requiere atención</span>
+                        <span style="margin-left:auto;" id="dp-nota-calculo">--</span>
+                    </div>
+                </div>
+
+                <div class="card" id="box-ranking-desgaste" style="flex: 1 1 320px; min-width: 0;">
+                    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                        <span><i class="fa-solid fa-ranking-star"></i> Última Semana <span style="font-weight:400; font-size:10px; color:#64748b; letter-spacing:0;">— toque un carbón para filtrar</span></span>
+                        <button class="btn-box-tool" title="Descargar Imagen" onclick="descargarContenedorComoImagen('box-ranking-desgaste', 'Ranking_Desgaste')"><i class="fa-solid fa-camera"></i></button>
+                    </div>
+                    <div style="padding: 14px 16px 4px;" id="contenedor-ranking-desgaste">
+                        <div style="text-align:center; color:#94a3b8; font-size:11px; padding:20px 0;">Sin datos</div>
+                    </div>
+                    <div style="padding: 0 16px 14px;">
+                        <div class="dp-foot">
+                            <div><small>Más rápido</small><strong id="dp-foot-rapido">--</strong></div>
+                            <div style="text-align:right;"><small>Límite de cambio</small><strong id="dp-foot-limite">--</strong></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" id="box-desgaste-mensual">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                    <span><i class="fa-solid fa-calendar-days"></i> <span id="dp-titulo-mensual">Comparativo Mensual del Motor</span></span>
+                    <button class="btn-box-tool" title="Descargar Imagen" onclick="descargarContenedorComoImagen('box-desgaste-mensual', 'Comparativo_Mensual')"><i class="fa-solid fa-camera"></i></button>
+                </div>
+                <div style="padding: 12px 16px 0;">
+                    <strong id="dp-delta-mes" style="font-size: 13px; font-weight: 700;">--</strong>
+                </div>
+                <div style="height: 250px; position: relative; padding: 6px 16px 10px;">
+                    <canvas id="chartDesgasteMensual"></canvas>
+                </div>
+                <div class="dp-legend">
+                    <span><span class="sw" style="background:#d9d9d9;"></span>Meses anteriores</span>
+                    <span><span class="sw" style="background:#dc2626;"></span>Último mes, peor que el anterior</span>
+                    <span><span class="sw" style="background:#16a34a;"></span>Último mes, mejor que el anterior</span>
+                    <span style="margin-left:auto;">No depende del filtro de fechas: siempre muestra los últimos 6 meses</span>
                 </div>
             </div>
         </section>
