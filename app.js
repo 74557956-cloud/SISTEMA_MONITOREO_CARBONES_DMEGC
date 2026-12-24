@@ -3,6 +3,9 @@ Chart.register(ChartDataLabels);
 let db = { motores: [], limites: {}, inspecciones: [], historialExcel: [], configEnvio: { dia: "5", hora: "18:00" } };
 let chartDesgasteInstance = null;
 let chartPredictivoInstance = null;
+let chartDesgasteSemanalInstance = null;
+let chartMensualInstance = null;
+let miniWearCharts = {};
 let miniChartsInstances = {};
 let graficosReporteInstances = {};
 let inspeccionesMotorActual = [];
@@ -84,14 +87,28 @@ async function sincronizarBaseDesdePowerAutomate() {
             }
 
             // C) Inspecciones
+            // C) Inspecciones: hojas BBTI y SISAC de BASE DE DATOS CONSOLIDADO.xlsm
+            //    (sigue aceptando los nombres antiguos "power bi" / "power bi_bbti").
+            //    Se excluye cualquier hoja de panel, motores o limites para no
+            //    mezclar datos que no son inspecciones.
             db.inspecciones = [];
             wbBase.SheetNames.forEach(sName => {
                 const norm = normalizarTexto(sName);
-                if (norm.includes('power') || norm.includes('bbti') || norm.includes('sisac')) {
+
+                const esInspeccion = (norm === 'bbti' || norm === 'sisac' ||
+                                      norm.includes('powerbi') ||
+                                      norm.includes('bbti') || norm.includes('sisac'));
+
+                const esExcluida = norm.includes('panel') || norm.includes('motor') ||
+                                   norm.includes('limite') || norm.includes('grafic');
+
+                if (esInspeccion && !esExcluida) {
                     const filasHoja = extraerMatrizHoja(wbBase.Sheets[sName]);
+                    console.log(`Hoja "${sName}": ${filasHoja.length} registros cargados.`);
                     db.inspecciones = db.inspecciones.concat(filasHoja);
                 }
             });
+            console.log(`Total inspecciones en memoria: ${db.inspecciones.length}`);
             db.inspecciones.forEach(i => i._dateObj = parsearFecha(i['Fecha']));
         }
 
@@ -136,7 +153,7 @@ async function sincronizarBaseDesdePowerAutomate() {
         if (lblFecha) lblFecha.innerText = fechaStr;
 
         poblarSelectorMotoresSidebar();
-        establecerRangoFechasPredeterminado();
+        establecerRangoFechasPredeterminado(true);
 
         const vistaActiva = document.querySelector('.nav-item.active')?.id.replace('nav-', '') || 'motores';
         cambiarVista(vistaActiva);
@@ -152,8 +169,10 @@ document.addEventListener('DOMContentLoaded', function() {
     const logoEl = document.getElementById('img-logo');
     if (logoEl) logoEl.onerror = function() { logoEl.src = '../logo.png'; };
 
+    actualizarEtiquetasFecha();
     cargarDatosGuardados();
     cargarConfiguracionEnvio();
+    establecerRangoFechasPredeterminado(true);
     sincronizarBaseDesdePowerAutomate();
     cambiarVista('motores');
     verificarEnvioProgramadoOutlook();
@@ -163,7 +182,7 @@ function cambiarVista(vista) {
     document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
     document.getElementById(`nav-${vista}`)?.classList.add('active');
 
-    ['motores', 'inicio', 'predictivo', 'reportes', 'historial'].forEach(v => {
+    ['motores', 'inicio', 'desgaste', 'predictivo', 'reportes', 'historial'].forEach(v => {
         const el = document.getElementById(`vista-${v}`);
         if (el) el.style.display = (v === vista) ? 'flex' : 'none';
     });
@@ -172,6 +191,9 @@ function cambiarVista(vista) {
         renderizarCatalogoMotores();
     } else if (vista === 'inicio') {
         if (db.motores && db.motores.length > 0) seleccionarMotorPorIndice(motorIndexSeleccionado);
+    } else if (vista === 'desgaste') {
+        if (db.motores && db.motores.length > 0) seleccionarMotorPorIndice(motorIndexSeleccionado);
+        requestAnimationFrame(() => { renderizarDesgastePromedio(); });
     } else if (vista === 'predictivo') {
         requestAnimationFrame(() => { renderizarModuloPredictivo(); });
     } else if (vista === 'reportes') {
@@ -235,6 +257,50 @@ function formatearFechaLegible(dateObj) {
     return `${d}/${m}/${dateObj.getFullYear()}`;
 }
 
+/* ==========================================================================
+   FECHAS EN HORARIO LOCAL (Lima = UTC-5)
+   toISOString() devuelve UTC: desde las 19:00 hora local ya entrega el dia
+   siguiente. Por eso NO se usa para fechas de negocio ni nombres de archivo.
+   ========================================================================== */
+function fechaISOLocal(d) {
+    const f = (d instanceof Date && !isNaN(d.getTime())) ? d : new Date();
+    const y = f.getFullYear();
+    const m = String(f.getMonth() + 1).padStart(2, '0');
+    const dd = String(f.getDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+}
+
+// Mantiene las etiquetas del sidebar y la fecha de hoy siempre al dia
+function actualizarEtiquetasFecha() {
+    const hoy = new Date();
+    const anio = hoy.getFullYear();
+
+    const lblIni = document.querySelector('label[for="fecha-inicio"]');
+    const lblFin = document.querySelector('label[for="fecha-fin"]');
+    if (lblIni) lblIni.innerHTML = '<i class="fa-regular fa-calendar-days"></i> Fecha Inicio (últimos 2 meses):';
+    if (lblFin) lblFin.innerHTML = `<i class="fa-regular fa-calendar-days"></i> Fecha Fin (hoy: ${formatearFechaLegible(hoy)}):`;
+
+    const inputFin = document.getElementById('fecha-fin');
+    if (inputFin) inputFin.max = fechaISOLocal(hoy);
+
+    const inputIni = document.getElementById('fecha-inicio');
+    if (inputIni) inputIni.max = fechaISOLocal(hoy);
+
+    return anio;
+}
+
+// Si la pagina queda abierta toda la noche, al cambiar el dia se reajusta sola
+let _diaVigente = fechaISOLocal(new Date());
+setInterval(function() {
+    const hoyStr = fechaISOLocal(new Date());
+    if (hoyStr !== _diaVigente) {
+        _diaVigente = hoyStr;
+        actualizarEtiquetasFecha();
+        establecerRangoFechasPredeterminado(true);
+        aplicarFiltroRangoFechas();
+    }
+}, 5 * 60 * 1000);
+
 function cargarDatosGuardados() {
     const dbGuardada = localStorage.getItem('unacem_db_consolidado');
     const fechaGuardada = localStorage.getItem('unacem_db_fecha');
@@ -248,26 +314,33 @@ function cargarDatosGuardados() {
             }
             document.getElementById('lbl-fecha-actualizacion').innerText = fechaGuardada || '--/--/----';
             poblarSelectorMotoresSidebar();
-            establecerRangoFechasPredeterminado();
+            establecerRangoFechasPredeterminado(true);
         } catch(e) {
             console.error("Error cargando base local:", e);
         }
     }
 }
 
-function establecerRangoFechasPredeterminado() {
+// Rango por defecto: desde el dia 1 del mes anterior hasta hoy.
+// Es deslizante: en enero mostrara diciembre-enero sin tocar nada.
+function inicioVentanaDosMeses(hoy) {
+    const f = hoy instanceof Date ? hoy : new Date();
+    return new Date(f.getFullYear(), f.getMonth() - 1, 1);
+}
+
+function establecerRangoFechasPredeterminado(forzarHoy) {
     const fIniInput = document.getElementById('fecha-inicio');
     const fFinInput = document.getElementById('fecha-fin');
+    const hoy = new Date();
 
-    if (fIniInput && !fIniInput.value) fIniInput.value = "2024-01-01";
-
-    if (fFinInput && !fFinInput.value && db.inspecciones && db.inspecciones.length > 0) {
-        const fechasValidas = db.inspecciones.filter(i => i._dateObj).map(i => i._dateObj.getTime());
-        if (fechasValidas.length > 0) {
-            const maxF = new Date(Math.max(...fechasValidas));
-            fFinInput.value = maxF.toISOString().split('T')[0];
-        }
+    if (fIniInput && (forzarHoy === true || !fIniInput.value)) {
+        fIniInput.value = fechaISOLocal(inicioVentanaDosMeses(hoy));
     }
+    if (fFinInput && (forzarHoy === true || !fFinInput.value)) {
+        fFinInput.value = fechaISOLocal(hoy);
+    }
+
+    actualizarEtiquetasFecha();
 }
 
 function poblarSelectorMotoresSidebar() {
@@ -559,6 +632,9 @@ function aplicarFiltroRangoFechas() {
 
     const vistaPredictivo = document.getElementById('vista-predictivo');
     if (vistaPredictivo && vistaPredictivo.style.display !== 'none') renderizarModuloPredictivo();
+
+    const vistaDesgaste = document.getElementById('vista-desgaste');
+    if (vistaDesgaste && vistaDesgaste.style.display !== 'none') renderizarDesgastePromedio();
 }
 
 function obtenerValorCampoFlex(obj, posiblesNombres) {
@@ -938,7 +1014,7 @@ async function descargarContenedorComoImagen(idContenedor, nombreArchivo) {
     try {
         const canvas = await html2canvas(contenedor, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
         const enlace = document.createElement('a');
-        enlace.download = `${nombreArchivo}_${new Date().toISOString().split('T')[0]}.png`;
+        enlace.download = `${nombreArchivo}_${fechaISOLocal()}.png`;
         enlace.href = canvas.toDataURL('image/png');
         enlace.click();
     } catch (err) {
@@ -951,6 +1027,583 @@ async function descargarContenedorComoImagen(idContenedor, nombreArchivo) {
         });
     }
 }
+
+/* ==========================================================================
+   APARTADO: DESGASTE PROMEDIO
+   Cuanto milimetro se consume cada semana. Si el filtro lateral tiene un
+   carbon seleccionado, el grafico muestra ese carbon; si no, el promedio
+   de todos los carbones del motor.
+   ========================================================================== */
+
+// Escala de grises por magnitud (ramp secuencial) + rojo reservado para alerta
+const GRIS_BAJO  = '#d9d9d9';
+const GRIS_MEDIO = '#9e9e9e';
+const GRIS_ALTO  = '#6e6e6e';
+const ROJO_ALERTA = '#dc2626';
+
+// Dibuja la linea punteada del promedio sobre el grafico de barras
+const pluginLineaPromedio = {
+    id: 'lineaPromedio',
+    beforeDatasetsDraw(chart, args, opts) {
+        const media = opts && opts.media;
+        if (!media || media <= 0) return;
+        const yEscala = chart.scales.y;
+        if (!yEscala) return;
+        const y = yEscala.getPixelForValue(media);
+        const { ctx, chartArea } = chart;
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.moveTo(chartArea.left, y);
+        ctx.lineTo(chartArea.right, y);
+        ctx.stroke();
+        ctx.restore();
+    },
+    // La etiqueta va encima de todo y con fondo, para que ninguna barra la tape
+    afterDatasetsDraw(chart, args, opts) {
+        const media = opts && opts.media;
+        if (!media || media <= 0) return;
+        const yEscala = chart.scales.y;
+        if (!yEscala) return;
+        const y = yEscala.getPixelForValue(media);
+        const { ctx, chartArea } = chart;
+        const texto = `PROM ${media.toFixed(2)}`;
+        ctx.save();
+        ctx.font = 'bold 10px Inter, "Segoe UI", sans-serif';
+        const w = ctx.measureText(texto).width + 10;
+        const x = chartArea.left + 4;
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.beginPath();
+        ctx.roundRect(x, y - 16, w, 14, 3);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(texto, x + 5, y - 9);
+        ctx.restore();
+    }
+};
+
+// Desgaste entre inspecciones, NORMALIZADO A 7 DIAS.
+// Las inspecciones no siempre caen cada 7 dias: a veces hay dos en 2 dias y
+// otras pasan 10. Sin normalizar, un tramo de 1 dia parece "sin desgaste" y
+// hunde el promedio. Aqui todo se expresa en mm por semana equivalente.
+const MIN_DIAS_INTERVALO = 3;   // menos que esto es re-medicion, no un periodo
+
+function calcularDesgasteSemanal(inspecciones) {
+    const conDatos = inspecciones.filter(insp => {
+        for (let i = 1; i <= 24; i++) {
+            if (obtenerValorCarbonFlex(insp, i) !== null) return true;
+        }
+        return false;
+    }).filter(insp => insp._dateObj);
+
+    if (conDatos.length < 2) return null;
+
+    const indices = [];
+    for (let i = 1; i <= 24; i++) {
+        if (conDatos.some(insp => obtenerValorCarbonFlex(insp, i) !== null)) indices.push(i);
+    }
+    if (indices.length === 0) return null;
+
+    const labels = [];
+    const fechas = [];      // fecha de cierre de cada intervalo (para agrupar por mes)
+    const dias = [];        // duracion real de cada intervalo
+    const diasAcum = [];    // dias desde la primera inspeccion (eje de la tendencia)
+    const series = {};
+    const promedio = [];
+    indices.forEach(i => { series[i] = []; });
+
+    let ancla = conDatos[0];
+    let descartadas = 0;
+    const fecha0 = conDatos[0]._dateObj.getTime();
+
+    for (let k = 1; k < conDatos.length; k++) {
+        const act = conDatos[k];
+        const d = Math.round((act._dateObj.getTime() - ancla._dateObj.getTime()) / 86400000);
+
+        // Inspecciones demasiado seguidas: no se cierra el intervalo, se sigue
+        // acumulando contra la misma ancla para no perder el desgaste.
+        if (d < MIN_DIAS_INTERVALO) { descartadas++; continue; }
+
+        labels.push(formatearFechaLegible(act._dateObj));
+        fechas.push(act._dateObj);
+        dias.push(d);
+        diasAcum.push(Math.round((act._dateObj.getTime() - fecha0) / 86400000));
+
+        let suma = 0, cuenta = 0;
+        indices.forEach(i => {
+            const vPrev = obtenerValorCarbonFlex(ancla, i);
+            const vAct = obtenerValorCarbonFlex(act, i);
+            let desgaste = null;
+
+            if (vPrev !== null && vAct !== null) {
+                const diff = vPrev - vAct;
+                if (diff < -3.0) {
+                    desgaste = null;                       // carbon cambiado
+                } else {
+                    const bruto = diff < 0 ? 0 : diff;
+                    desgaste = parseFloat(((bruto / d) * 7).toFixed(2));   // mm / 7 dias
+                }
+            }
+
+            series[i].push(desgaste);
+            if (desgaste !== null) { suma += desgaste; cuenta++; }
+        });
+
+        promedio.push(cuenta > 0 ? parseFloat((suma / cuenta).toFixed(3)) : null);
+        ancla = act;
+    }
+
+    if (labels.length === 0) return null;
+    return { labels, fechas, series, promedio, indices, dias, diasAcum, descartadas };
+}
+
+// Media de los periodos con dato
+function mediaSerie(arr) {
+    const v = arr.filter(x => x !== null && !isNaN(x));
+    if (v.length === 0) return 0;
+    return parseFloat((v.reduce((a, b) => a + b, 0) / v.length).toFixed(3));
+}
+
+// TENDENCIA por regresion lineal sobre el tiempo real.
+// Devuelve cuanto cambia el desgaste semanal por cada mes que pasa, en mm.
+// Se usa la pendiente y no un porcentaje porque cuando el promedio es casi
+// cero cualquier porcentaje se dispara a miles.
+function calcularTendencia(valores, diasAcum) {
+    const pts = [];
+    valores.forEach((v, i) => {
+        if (v !== null && !isNaN(v) && diasAcum[i] !== undefined) pts.push({ x: diasAcum[i], y: v });
+    });
+    if (pts.length < 3) return null;
+
+    const n = pts.length;
+    const sx = pts.reduce((a, p) => a + p.x, 0);
+    const sy = pts.reduce((a, p) => a + p.y, 0);
+    const sxy = pts.reduce((a, p) => a + p.x * p.y, 0);
+    const sxx = pts.reduce((a, p) => a + p.x * p.x, 0);
+    const den = n * sxx - sx * sx;
+    if (den === 0) return null;
+
+    const pendienteDia = (n * sxy - sx * sy) / den;   // mm/semana ganados por dia
+    const ordenada = (sy - pendienteDia * sx) / n;
+    const porMes = pendienteDia * 30;
+    const media = sy / n;
+
+    // R2: que parte de la variacion explica la recta. Con un solo carbon los
+    // datos saltan mucho y una recta puede "ver" una tendencia que no existe.
+    let ssTot = 0, ssRes = 0;
+    pts.forEach(p => {
+        const est = ordenada + pendienteDia * p.x;
+        ssTot += Math.pow(p.y - media, 2);
+        ssRes += Math.pow(p.y - est, 2);
+    });
+    const r2 = ssTot > 0 ? Math.max(0, 1 - ssRes / ssTot) : 0;
+
+    let estado;
+    if (n < 4) {
+        estado = 'pocos datos';
+    } else if (r2 < 0.30) {
+        estado = 'irregular';
+    } else if (media > 0.02 && porMes / media > 0.15) {
+        estado = 'acelerando';
+    } else if (media > 0.02 && porMes / media < -0.15) {
+        estado = 'desacelerando';
+    } else {
+        estado = 'estable';
+    }
+
+    return { porMes: parseFloat(porMes.toFixed(2)), estado, puntos: n, r2: parseFloat(r2.toFixed(2)) };
+}
+
+// Desgaste medio por MES, independiente del filtro de fechas.
+// Sirve para comparar diciembre contra noviembre sin que el usuario
+// tenga que mover el rango.
+const NOMBRE_MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
+                    'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+function calcularDesgastePorMes(inspecciones, numCarbon, cuantosMeses) {
+    const datos = calcularDesgasteSemanal(inspecciones);
+    if (!datos || !datos.fechas || datos.fechas.length === 0) return null;
+
+    const serie = (numCarbon !== null && datos.series[numCarbon]) ? datos.series[numCarbon] : datos.promedio;
+    const acum = {};
+
+    datos.fechas.forEach((f, i) => {
+        const v = serie[i];
+        if (v === null || v === undefined || isNaN(v)) return;
+        const clave = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}`;
+        if (!acum[clave]) acum[clave] = { suma: 0, n: 0, anio: f.getFullYear(), mes: f.getMonth() };
+        acum[clave].suma += v;
+        acum[clave].n++;
+    });
+
+    const meses = Object.keys(acum).sort().map(k => ({
+        clave: k,
+        etiqueta: `${NOMBRE_MES[acum[k].mes]} ${acum[k].anio}`,
+        valor: parseFloat((acum[k].suma / acum[k].n).toFixed(2)),
+        periodos: acum[k].n
+    }));
+
+    if (meses.length === 0) return null;
+    const n = cuantosMeses || 6;
+    return meses.slice(-n);
+}
+
+function colorBarra(v, media) {
+    if (v === null) return 'rgba(0,0,0,0.05)';
+    if (v > media * 1.35) return ROJO_ALERTA;
+    if (v > media) return GRIS_ALTO;
+    if (v > media * 0.55) return GRIS_MEDIO;
+    return GRIS_BAJO;
+}
+
+function renderizarDesgastePromedio() {
+    const contRank = document.getElementById('contenedor-ranking-desgaste');
+    if (!contRank) return;
+
+    destruirGraficosDesgaste();
+
+    const m = db.motores ? db.motores[motorIndexSeleccionado] : null;
+    if (!m) {
+        contRank.innerHTML = '<div style="text-align:center; color:#94a3b8; font-size:11px; padding:20px 0;">Seleccione un motor</div>';
+        return;
+    }
+
+    const ubTecnica = m['Ubicacion tecnica'] || m['Ubicación técnica'] || '';
+    const codEquipo = m['Codigo de equipo'] || m['Código de equipo'] || '';
+    const nombreMotor = m['Motor'] || ubTecnica;
+    const limites = obtenerLimiteEspecificoMotor(ubTecnica, codEquipo);
+
+    const fIniVal = document.getElementById('fecha-inicio').value;
+    const fFinVal = document.getElementById('fecha-fin').value;
+    const fIni = fIniVal ? new Date(fIniVal + 'T00:00:00') : null;
+    const fFin = fFinVal ? new Date(fFinVal + 'T23:59:59') : null;
+
+    const inspecciones = inspeccionesMotorActual.filter(insp => {
+        if (!insp._dateObj) return true;
+        if (fIni && insp._dateObj < fIni) return false;
+        if (fFin && insp._dateObj > fFin) return false;
+        return true;
+    });
+
+    const sub = document.getElementById('dp-subtitulo');
+    if (sub) sub.innerText = `${nombreMotor} · ${ubTecnica} · ${m['Ubicacion en planta'] || '--'} · ${m['Contratista'] || '--'}`;
+
+    const datos = calcularDesgasteSemanal(inspecciones);
+
+    if (!datos) {
+        ['dp-kpi-ultima', 'dp-kpi-promedio', 'dp-kpi-carbon', 'dp-kpi-tendencia'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) { el.innerText = '--'; el.style.color = ''; }
+        });
+        contRank.innerHTML = '<div style="text-align:center; color:#94a3b8; font-size:11px; padding:20px 0;">Se necesitan al menos 2 inspecciones en el rango</div>';
+        return;
+    }
+
+    const nSem = datos.labels.length;
+
+    // ---- Que serie se grafica: un carbon concreto o el promedio del motor ----
+    const selCarbon = document.getElementById('select-carbon-filtro');
+    const filtro = selCarbon ? selCarbon.value : 'TODOS';
+    const numFiltro = (filtro && filtro !== 'TODOS') ? parseInt(filtro.replace(/\D/g, ''), 10) : null;
+    const porCarbon = (numFiltro !== null && datos.series[numFiltro]);
+
+    const serieGrafico = porCarbon ? datos.series[numFiltro] : datos.promedio;
+    const mediaGrafico = mediaSerie(serieGrafico);
+    const ultima = serieGrafico[nSem - 1];
+    const nombreFiltro = porCarbon ? obtenerNombreCarbonConFase(ubTecnica, `C${numFiltro}`) : null;
+
+    const titulo = document.getElementById('dp-titulo-grafico');
+    if (titulo) {
+        titulo.innerText = porCarbon
+            ? `Desgaste Semanal — ${nombreFiltro}`
+            : `Desgaste Semanal del Motor (promedio de ${datos.indices.length} carbones)`;
+    }
+    const subUlt = document.getElementById('dp-sub-ultima');
+    if (subUlt) subUlt.innerText = porCarbon ? `carbón ${nombreFiltro}` : 'promedio de los carbones';
+
+    const chipRango = document.getElementById('dp-rango');
+    const chipSem = document.getElementById('dp-semanas');
+    if (chipRango) chipRango.innerText = `${datos.labels[0]} — ${datos.labels[nSem - 1]}`;
+    if (chipSem) chipSem.innerText = `${nSem} ${nSem === 1 ? 'semana' : 'semanas'}`;
+
+    // ---- KPI ----
+    const elUlt = document.getElementById('dp-kpi-ultima');
+    if (elUlt) {
+        elUlt.innerText = ultima !== null ? `${ultima.toFixed(2)} mm` : '--';
+        elUlt.style.color = (ultima !== null && ultima > mediaGrafico * 1.35) ? ROJO_ALERTA : '';
+    }
+    const elProm = document.getElementById('dp-kpi-promedio');
+    if (elProm) elProm.innerText = `${mediaGrafico.toFixed(2)} mm`;
+
+    // Carbon mas rapido de la ultima semana (siempre del motor completo)
+    let topIdx = null, topVal = -1;
+    datos.indices.forEach(i => {
+        const v = datos.series[i][nSem - 1];
+        if (v !== null && v > topVal) { topVal = v; topIdx = i; }
+    });
+    const elCar = document.getElementById('dp-kpi-carbon');
+    const elCarVal = document.getElementById('dp-kpi-carbon-val');
+    if (elCar) elCar.innerText = topIdx ? obtenerNombreCarbonConFase(ubTecnica, `C${topIdx}`) : '--';
+    if (elCarVal) elCarVal.innerText = topIdx ? `${topVal.toFixed(2)} mm esta semana` : '--';
+
+    // Tendencia
+    const elTend = document.getElementById('dp-kpi-tendencia');
+    const elSubTend = document.getElementById('dp-sub-tendencia');
+    const tend = calcularTendencia(serieGrafico, datos.diasAcum);
+    if (elTend) {
+        elTend.style.fontSize = '17px';
+        if (!tend) {
+            elTend.innerText = 'SIN DATOS';
+            elTend.style.color = '#64748b';
+            if (elSubTend) elSubTend.innerText = 'se necesitan 3 periodos o más';
+        } else if (tend.estado === 'pocos datos') {
+            elTend.innerText = 'POCOS DATOS';
+            elTend.style.color = '#64748b';
+            if (elSubTend) elSubTend.innerText = `solo ${tend.puntos} periodos en el rango`;
+        } else if (tend.estado === 'irregular') {
+            elTend.innerText = 'IRREGULAR';
+            elTend.style.color = '#b45309';
+            if (elSubTend) elSubTend.innerText = 'el desgaste varía mucho entre periodos';
+        } else {
+            elTend.innerText = tend.estado.toUpperCase();
+            elTend.style.color = tend.estado === 'acelerando' ? ROJO_ALERTA
+                               : (tend.estado === 'desacelerando' ? '#16a34a' : '#334155');
+            const signo = tend.porMes >= 0 ? '+' : '';
+            let txt = `${signo}${tend.porMes.toFixed(2)} mm/semana por cada mes`;
+            // Con un carbon filtrado, decir tambien como va el motor completo:
+            // un carbon puede acelerar mientras el resto se mantiene.
+            if (porCarbon) {
+                const tMotor = calcularTendencia(datos.promedio, datos.diasAcum);
+                if (tMotor && tMotor.estado !== 'pocos datos') {
+                    txt += ` · el motor: ${tMotor.estado}`;
+                }
+            }
+            if (elSubTend) elSubTend.innerText = txt;
+        }
+    }
+
+    // ---- Grafico de barras ----
+    const wrapper = document.getElementById('scroll-chart-semanal');
+    const inner = document.getElementById('inner-chart-semanal');
+    if (wrapper && inner) {
+        inner.style.width = `${Math.max(wrapper.clientWidth - 20, datos.labels.length * 64)}px`;
+    }
+
+    const canvasSem = document.getElementById('chartDesgasteSemanal');
+    if (canvasSem) {
+        chartDesgasteSemanalInstance = new Chart(canvasSem.getContext('2d'), {
+            type: 'bar',
+            plugins: [pluginLineaPromedio],
+            data: {
+                labels: datos.labels,
+                datasets: [{
+                    label: porCarbon ? `${nombreFiltro} (mm)` : 'Desgaste promedio (mm)',
+                    data: serieGrafico,
+                    backgroundColor: serieGrafico.map(v => colorBarra(v, mediaGrafico)),
+                    borderRadius: 4,
+                    maxBarThickness: 46
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                layout: { padding: { top: 30, bottom: 6 } },
+                plugins: {
+                    legend: { display: false },
+                    lineaPromedio: { media: mediaGrafico },
+                    tooltip: {
+                        backgroundColor: 'rgba(255,255,255,0.96)',
+                        titleColor: '#0f172a', bodyColor: '#1e293b',
+                        borderColor: '#cbd5e1', borderWidth: 1, padding: 10,
+                        callbacks: {
+                            label: c => c.parsed.y !== null
+                                ? `${c.parsed.y.toFixed(2)} mm/semana  ·  intervalo de ${datos.dias[c.dataIndex]} días`
+                                : 'sin medida'
+                        }
+                    },
+                    datalabels: {
+                        anchor: 'end', align: 'top', offset: 5,
+                        color: c => (c.dataset.data[c.dataIndex] > mediaGrafico * 1.35) ? ROJO_ALERTA : '#334155',
+                        font: { size: 10, weight: 'bold' },
+                        // Fondo blanco: la etiqueta nunca se pierde sobre la línea del promedio
+                        backgroundColor: 'rgba(255,255,255,0.88)',
+                        borderRadius: 3,
+                        padding: { top: 1, bottom: 1, left: 3, right: 3 },
+                        formatter: v => v !== null ? v.toFixed(2) : ''
+                    }
+                },
+                scales: {
+                    x: { ticks: { font: { size: 9 }, maxRotation: 45 }, grid: { display: false } },
+                    y: {
+                        beginAtZero: true,
+                        title: { display: true, text: 'mm por semana', font: { size: 10, weight: 'bold' } },
+                        grid: { color: '#eef2f6' }
+                    }
+                }
+            }
+        });
+    }
+
+    if (wrapper) setTimeout(() => { wrapper.scrollLeft = wrapper.scrollWidth; }, 50);
+
+    const nota = document.getElementById('dp-nota-calculo');
+    if (nota) {
+        let txt = `${nSem} ${nSem === 1 ? 'periodo' : 'periodos'} · valores normalizados a 7 días`;
+        if (datos.descartadas > 0) {
+            txt += ` · ${datos.descartadas} ${datos.descartadas === 1 ? 'inspección' : 'inspecciones'} a menos de ${MIN_DIAS_INTERVALO} días se acumularon al periodo siguiente`;
+        }
+        nota.innerText = txt;
+    }
+
+    // ---- Ranking de la ultima semana: gris por magnitud, rojo el mas rapido ----
+    const rank = datos.indices
+        .map(i => ({ i, val: datos.series[i][nSem - 1] }))
+        .filter(r => r.val !== null)
+        .sort((a, b) => b.val - a.val);
+
+    if (rank.length === 0) {
+        contRank.innerHTML = '<div style="text-align:center; color:#94a3b8; font-size:11px; padding:20px 0;">Sin medidas en la última semana</div>';
+    } else {
+        const maxVal = rank[0].val || 1;
+        contRank.innerHTML = rank.map((r, pos) => {
+            const prop = r.val / maxVal;
+            const ancho = Math.max(2, Math.round(prop * 100));
+            let color = GRIS_BAJO;
+            if (pos === 0) color = ROJO_ALERTA;
+            else if (prop > 0.66) color = GRIS_ALTO;
+            else if (prop > 0.33) color = GRIS_MEDIO;
+            const resaltado = (numFiltro !== null && r.i === numFiltro);
+            const nombre = obtenerNombreCarbonConFase(ubTecnica, `C${r.i}`);
+            return `<button type="button" class="rank-row${resaltado ? ' rank-sel' : ''}"
+                            onclick="filtrarCarbonDesdeRanking('C${r.i}')"
+                            title="${resaltado ? 'Quitar el filtro' : 'Ver solo ' + nombre}">
+                        <span class="rank-name">${nombre}</span>
+                        <span class="rank-track"><span class="rank-fill" style="width:${ancho}%; background:${color};"></span></span>
+                        <span class="rank-val" style="color:${pos === 0 ? ROJO_ALERTA : '#334155'};">${r.val.toFixed(2)} mm</span>
+                    </button>`;
+        }).join('');
+    }
+
+    const footR = document.getElementById('dp-foot-rapido');
+    const footL = document.getElementById('dp-foot-limite');
+    if (footR) footR.innerText = topIdx ? `${obtenerNombreCarbonConFase(ubTecnica, `C${topIdx}`)} · ${topVal.toFixed(2)} mm` : '--';
+    if (footL) footL.innerText = `${limites.limite.toFixed(2)} mm`;
+
+    renderizarComparativoMensual(numFiltro, nombreFiltro);
+}
+
+/* Comparativo mensual: usa TODAS las inspecciones del motor, sin el filtro de
+   fechas, para que siempre se vea diciembre contra noviembre. */
+function renderizarComparativoMensual(numFiltro, nombreFiltro) {
+    const canvas = document.getElementById('chartDesgasteMensual');
+    const lblDelta = document.getElementById('dp-delta-mes');
+    const lblTitulo = document.getElementById('dp-titulo-mensual');
+    if (!canvas) return;
+
+    const meses = calcularDesgastePorMes(inspeccionesMotorActual, numFiltro, 6);
+
+    if (lblTitulo) {
+        lblTitulo.innerText = (numFiltro !== null && nombreFiltro)
+            ? `Comparativo Mensual — ${nombreFiltro}`
+            : 'Comparativo Mensual del Motor';
+    }
+
+    if (!meses || meses.length === 0) {
+        if (lblDelta) lblDelta.innerText = 'sin datos';
+        return;
+    }
+
+    const ult = meses[meses.length - 1];
+    const prev = meses.length > 1 ? meses[meses.length - 2] : null;
+
+    if (lblDelta) {
+        if (prev && prev.valor > 0) {
+            const dif = ult.valor - prev.valor;
+            const pct = Math.round((dif / prev.valor) * 100);
+            const signo = dif >= 0 ? '+' : '';
+            lblDelta.innerText = `${ult.etiqueta} vs ${prev.etiqueta}: ${signo}${dif.toFixed(2)} mm/sem (${signo}${pct}%)`;
+            lblDelta.style.color = dif > 0 ? ROJO_ALERTA : (dif < 0 ? '#16a34a' : '#334155');
+        } else {
+            lblDelta.innerText = `${ult.etiqueta}: ${ult.valor.toFixed(2)} mm/sem`;
+            lblDelta.style.color = '#334155';
+        }
+    }
+
+    const colores = meses.map((m, i) => {
+        if (i !== meses.length - 1) return GRIS_BAJO;
+        if (prev && m.valor > prev.valor) return ROJO_ALERTA;
+        if (prev && m.valor < prev.valor) return '#16a34a';
+        return GRIS_ALTO;
+    });
+
+    chartMensualInstance = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels: meses.map(m => m.etiqueta),
+            datasets: [{
+                data: meses.map(m => m.valor),
+                backgroundColor: colores,
+                borderRadius: 4,
+                maxBarThickness: 54
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            layout: { padding: { top: 26, bottom: 4 } },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    backgroundColor: 'rgba(255,255,255,0.96)',
+                    titleColor: '#0f172a', bodyColor: '#1e293b',
+                    borderColor: '#cbd5e1', borderWidth: 1, padding: 10,
+                    callbacks: {
+                        label: c => `${c.parsed.y.toFixed(2)} mm/semana · ${meses[c.dataIndex].periodos} ${meses[c.dataIndex].periodos === 1 ? 'periodo' : 'periodos'}`
+                    }
+                },
+                datalabels: {
+                    anchor: 'end', align: 'top', offset: 5,
+                    color: '#334155',
+                    font: { size: 11, weight: 'bold' },
+                    backgroundColor: 'rgba(255,255,255,0.88)',
+                    borderRadius: 3,
+                    padding: { top: 1, bottom: 1, left: 3, right: 3 },
+                    formatter: v => v !== null ? v.toFixed(2) : ''
+                }
+            },
+            scales: {
+                x: { ticks: { font: { size: 10 } }, grid: { display: false } },
+                y: {
+                    beginAtZero: true,
+                    title: { display: true, text: 'mm por semana', font: { size: 10, weight: 'bold' } },
+                    grid: { color: '#eef2f6' }
+                }
+            }
+        }
+    });
+}
+
+// Click en un carbon de la lista: filtra el grafico. Volver a tocarlo lo quita.
+function filtrarCarbonDesdeRanking(clave) {
+    const sel = document.getElementById('select-carbon-filtro');
+    if (!sel) return;
+    sel.value = (sel.value === clave) ? 'TODOS' : clave;
+    aplicarFiltroRangoFechas();
+}
+
+function destruirGraficosDesgaste() {
+    if (chartDesgasteSemanalInstance) { chartDesgasteSemanalInstance.destroy(); chartDesgasteSemanalInstance = null; }
+    if (chartMensualInstance) { chartMensualInstance.destroy(); chartMensualInstance = null; }
+    for (let id in miniWearCharts) {
+        if (miniWearCharts[id]) miniWearCharts[id].destroy();
+    }
+    miniWearCharts = {};
+}
+
 
 /* ==========================================================================
    CÁLCULO PREDICTIVO
@@ -1736,7 +2389,7 @@ function verificarEnvioProgramadoOutlook() {
 
     const diaCoincide = (cfg.dia === 'todos' || parseInt(cfg.dia, 10) === diaActual);
     const horaCoincide = horaActualStr >= cfg.hora;
-    const fechaHoyStr = hoy.toISOString().split('T')[0];
+    const fechaHoyStr = fechaISOLocal(hoy);   // local, no UTC
     const ultimoEnvio = localStorage.getItem('unacem_ultimo_envio_auto');
 
     if (diaCoincide && horaCoincide && ultimoEnvio !== fechaHoyStr) {
@@ -1787,7 +2440,7 @@ async function enviarReporteOutlookAutomatico(esManual = false) {
 
     const opciones = {
         margin: [8, 8, 8, 8],
-        filename: `Reporte_Carbones_UNACEM_${new Date().toISOString().split('T')[0]}.pdf`,
+        filename: `Reporte_Carbones_UNACEM_${fechaISOLocal()}.pdf`,
         image: { type: 'jpeg', quality: 0.65 },
         html2canvas: { scale: 1.2, useCORS: true, logging: false, removeContainer: true },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape', compress: true },
@@ -1824,7 +2477,7 @@ async function enviarReporteOutlookAutomatico(esManual = false) {
                     <small style="color: #64748b;">Mensaje generado automáticamente por el sistema de mantenimiento predictivo.</small>
                 </div>
             `,
-            nombreArchivo: `Reporte_Carbones_UNACEM_${new Date().toISOString().split('T')[0]}.pdf`,
+            nombreArchivo: `Reporte_Carbones_UNACEM_${fechaISOLocal()}.pdf`,
             archivoBase64: pdfBase64Limpio,
             fecha: hoyStr,
             totalMotores: datosReporteParaExportar.length
@@ -1866,7 +2519,7 @@ function descargarReportePDF() {
 
     const opciones = {
         margin: [8, 8, 8, 8],
-        filename: `Informe_Inspeccion_Carbones_UNACEM_${new Date().toISOString().split('T')[0]}.pdf`,
+        filename: `Informe_Inspeccion_Carbones_UNACEM_${fechaISOLocal()}.pdf`,
         image: { type: 'jpeg', quality: 0.65 },
         html2canvas: { scale: 1.2, useCORS: true, logging: false, removeContainer: true },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape', compress: true },
@@ -1935,7 +2588,7 @@ function descargarReporteExcel() {
     const worksheet = XLSX.utils.json_to_sheet(filasExportar);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Reporte Eventos UNACEM");
-    XLSX.writeFile(workbook, `Reporte_Inspeccion_Carbones_UNACEM_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(workbook, `Reporte_Inspeccion_Carbones_UNACEM_${fechaISOLocal()}.xlsx`);
 }
 
 function limpiarTablasYGraficos() {
